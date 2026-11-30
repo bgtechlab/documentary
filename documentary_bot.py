@@ -3,7 +3,7 @@
 documentary_bot.py - Hindi Documentary Video Bot (5-10 min, faceless)
 
 Pipeline:
-  Topic -> Gemini script (scenes) -> edge-tts Hindi female voice
+  Topic -> Gemini script (scenes) -> Kokoro Hindi male voice (backup: edge-tts Madhur)
   -> Pexels images -> ffmpeg (Ken Burns + subtitles + music)
   -> Pillow thumbnail (thumbnails.py, 4 styles) -> YouTube upload (default: private)
 
@@ -19,13 +19,15 @@ from ddgs import DDGS
 from PIL import Image
 from io import BytesIO
 from thumbnails import make_thumbnail
+import kokoro_voice
 
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.6-flash"  # pehle yahi, fail ho to auto-detect
 TOPIC = (os.getenv("TOPIC") or "auto").strip()
 MINUTES = max(5, min(10, int(os.getenv("MINUTES") or 7)))
 PRIVACY = os.getenv("PRIVACY", "private")
-VOICE = os.getenv("VOICE", "hi-IN-SwaraNeural")  # female Hindi voice
+VOICE = os.getenv("VOICE") or "hi-IN-MadhurNeural"  # backup voice (edge-tts)
+VOICE_SPEED = float(os.getenv("VOICE_SPEED") or 1.0)  # Kokoro ki speed (1.0 = normal)
 W, H, FPS = 1280, 720, 25
 WORK = "work"
 OUT = "output"
@@ -163,7 +165,26 @@ def audio_duration(path):
     return float(out.strip())
 
 
-def make_voice(text, idx):
+def make_voices(texts):
+    """Saare scenes ki awaaz. Kokoro pehle; koi bhi scene fail ho to poori video backup awaaz se."""
+    try:
+        paths = []
+        for idx, text in enumerate(texts):
+            raw = f"{WORK}/s{idx:02d}_raw.wav"
+            wav = f"{WORK}/s{idx:02d}.wav"
+            kokoro_voice.synthesize(text, raw, VOICE_SPEED)
+            run(["ffmpeg", "-y", "-loglevel", "error", "-i", raw, "-af",
+                 "highpass=f=60,acompressor=threshold=-18dB:ratio=2.5:attack=10:release=150,"
+                 "loudnorm=I=-16:LRA=11:TP=-1.5", "-ar", "44100", wav])
+            paths.append(wav)
+            log(f"voice {idx + 1}/{len(texts)} done (Kokoro {kokoro_voice.VOICE})")
+        return paths
+    except Exception as e:
+        log(f"Kokoro fail, backup voice {VOICE}:", e)
+        return [make_backup_voice(text, idx) for idx, text in enumerate(texts)]
+
+
+def make_backup_voice(text, idx):
     txt_path = f"{WORK}/s{idx:02d}.txt"
     mp3 = f"{WORK}/s{idx:02d}.mp3"
     with open(txt_path, "w", encoding="utf-8") as f:
@@ -415,8 +436,8 @@ def main():
         json.dump(data, f, ensure_ascii=False, indent=2)
 
     scene_files, durs = [], []
-    for i, sc in enumerate(scenes):
-        mp3 = make_voice(sc["narration"], i)
+    voices = make_voices([sc["narration"] for sc in scenes])
+    for i, (sc, mp3) in enumerate(zip(scenes, voices)):
         dur = audio_duration(mp3)
         sf, total = build_scene(i, sc, mp3, dur)
         scene_files.append(sf)
