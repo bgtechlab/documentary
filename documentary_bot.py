@@ -121,18 +121,49 @@ def pick_topic():
     return gemini_json(p)["topic"]
 
 
+HOOK_STYLES = (
+    "a surprising but well-established fact about the topic",
+    "a direct question that makes the viewer curious (the video must answer it later)",
+    "a relatable real-life situation from an Indian viewer's daily life, connected to the topic",
+)
+
+
 def make_script(topic):
     words_total = MINUTES * 130  # Hindi narration ~130 words/min
     n_scenes = max(10, MINUTES * 3)
     per_scene = words_total // n_scenes
+    hook_style = random.choice(HOOK_STYLES)
     p = f"""You are a documentary script writer for a Hindi YouTube channel.
 Topic: {topic}
 Target length: about {MINUTES} minutes of narration = about {words_total} Hindi words in total.
 
-Write a engaging documentary with this structure: strong hook (first scene), short intro, main chapters, surprising facts, conclusion with a call to subscribe.
-Rules:
-- Narration language: Hindi in Devanagari script ONLY. Simple spoken Hindi, short sentences, no English words unless it is a proper noun. No emojis, no markdown, no stage directions.
+Write an engaging documentary with this structure: hook (first scene), short intro, main chapters, surprising facts, conclusion, and a final scene with the lesson (seekh) and a call to subscribe.
+
+Tone:
+- "Bhai wali" tone: like a friendly elder brother telling an interesting story to a younger one. Warm, direct, conversational, respectful. Talk to the viewer as "तुम".
+- Use "भाई" naturally and only now and then (a few times in the whole video), never in every scene. No abusive words, no slang that insults anyone.
+- For serious or tragic subjects (war, disaster, death, religion) stay calm and respectful.
+
+Language:
+- Very simple everyday Hindi that a school student understands. Short sentences (mostly under 15 words).
+- Avoid difficult or bookish words. Say "बहुत ज़रूरी" not "अत्यंत महत्वपूर्ण", "लेकिन" not "किंतु", "शुरू" not "आरंभ". If a hard term is necessary, explain it in simple words.
+- Outside the final scene, do not use English words unless it is a proper noun or a word with no common Hindi alternative.
+
+Hook (first scene):
+- Open with {hook_style}.
+- The very first sentence must grab attention. Do NOT start with a greeting, channel intro or "आज हम बात करेंगे".
+
+Honesty:
 - Only well-known, verifiable facts. If unsure about a number or date, avoid it.
+- No false, exaggerated or clickbait claims in the hook, title, thumbnail text or narration. Do not say things like "कोई नहीं जानता" or "100% सच" unless it is literally true.
+- Never present an imagined situation as a real event; begin it with words like "सोचो अगर". Clearly call legends, theories and unproven claims what they are.
+
+Lesson (final scene):
+- The final scene gives ONE useful, practical lesson (seekh) that truly follows from this topic, then a short friendly request to subscribe.
+- This final scene ONLY must be in Hinglish: everyday Hindi mixed with common English words (for example "सिंपल", "लाइफ़", "फ़ोकस", "ट्राई करो").
+
+Rules:
+- All narration, including the Hinglish words, must be written in Devanagari script ONLY (the voice engine cannot read Roman letters properly). No emojis, no markdown, no stage directions.
 - Exactly {n_scenes} scenes, each narration about {per_scene} words.
 - For every scene provide ONE precise English image_query (5-12 words) describing the exact visual needed for that narration. Prefer historically accurate objects, locations, events, archival photographs or paintings.
 
