@@ -20,6 +20,7 @@ from PIL import Image
 from io import BytesIO
 from thumbnails import make_thumbnail
 import kokoro_voice
+import yt_schedule
 
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.6-flash"  # pehle yahi, fail ho to auto-detect
@@ -433,6 +434,10 @@ def upload_youtube(video, thumb, meta):
         "status": {"privacyStatus": PRIVACY, "selfDeclaredMadeForKids": False,
                    "containsSyntheticMedia": True},
     }
+    # YT_SCHEDULE_TIMES set ho aur privacy private ho to agle khali time par apne aap public
+    slot = yt_schedule.next_slot("documentary") if PRIVACY == "private" else None
+    if slot:
+        body["status"]["publishAt"] = yt_schedule.rfc3339(slot)
     req = yt.videos().insert(part="snippet,status", body=body,
                              media_body=MediaFileUpload(video, chunksize=8 * 1024 * 1024, resumable=True))
     resp = None
@@ -442,6 +447,9 @@ def upload_youtube(video, thumb, meta):
             log("upload %d%%" % int(status.progress() * 100))
     vid = resp["id"]
     log("Uploaded: https://youtu.be/" + vid)
+    if slot:
+        yt_schedule.mark_used("documentary", slot)
+        log("Public hogi:", yt_schedule.label(slot))
     try:
         yt.thumbnails().set(videoId=vid, media_body=MediaFileUpload(thumb)).execute()
     except Exception as e:
