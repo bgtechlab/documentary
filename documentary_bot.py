@@ -170,11 +170,13 @@ Lesson (final scene):
 Rules:
 - All narration, including the Hinglish words, must be written in Devanagari script ONLY (the voice engine cannot read Roman letters properly). No emojis, no markdown, no stage directions.
 - Exactly {n_scenes} scenes, each narration about {per_scene} words.
-- For every scene provide ONE precise English image_query (5-12 words) describing the exact visual needed for that narration. Prefer historically accurate objects, locations, events, archival photographs or paintings.
+- For every scene provide ONE precise English image_query (3-8 words) describing the exact visual that this scene's narration talks about (the actual place, object, person or event named in it, using its real proper name). Prefer historically accurate objects, locations, events, archival photographs or paintings.
+- Also give image_query_alt: a simpler 2-3 word English fallback for the same scene (just the main subject, for example "Roopkund lake"). Never use vague words like "documentary", "mystery" or "history" alone.
 
 Return ONLY JSON:
 {{
   "title": "catchy Hindi title (Devanagari), max 90 characters",
+  "topic_english": "the topic in 2-5 English words (proper names), used as a search keyword",
   "thumb": {{
     "line1": "Hindi hook, 2-3 words",
     "line2": "Hindi main phrase, 2-3 words, akele padhne par bhi poora matlab de",
@@ -184,7 +186,7 @@ Return ONLY JSON:
   }},
   "description": "Hindi description 3-4 lines",
   "tags": ["tag1", "tag2", "... 10 tags, mix Hindi and English"],
-  "scenes": [ {{"narration": "...", "image_query": "specific visual search phrase in English"}} ]
+  "scenes": [ {{"narration": "...", "image_query": "specific visual search phrase in English", "image_query_alt": "simple 2-3 word subject"}} ]
 }}"""
     data = gemini_json(p)
     scenes = [s for s in data.get("scenes", []) if s.get("narration")]
@@ -257,7 +259,7 @@ def _save_valid_image(content, path):
 
 def _wikimedia_image(query, path):
     api = "https://commons.wikimedia.org/w/api.php"
-    for term in (f"filetype:bitmap {query}", f"{query} historical photograph"):
+    for term in (f"filetype:bitmap {query}", query):
         try:
             params = {"action":"query","format":"json","generator":"search","gsrsearch":term,
                       "gsrnamespace":6,"gsrlimit":10,"prop":"imageinfo",
@@ -268,20 +270,59 @@ def _wikimedia_image(query, path):
             candidates=[]
             for page in pages.values():
                 infos=page.get("imageinfo") or []
-                if infos:
-                    info=infos[0]; url=info.get("thumburl") or info.get("url")
-                    if url and (info.get("size") or 0)>=20000:
-                        candidates.append((info.get("size") or 0,url))
-            for _,url in sorted(candidates,reverse=True):
+                if not infos:
+                    continue
+                info=infos[0]
+                if info.get("mime") not in ("image/jpeg", "image/png"):
+                    continue
+                url=info.get("thumburl") or info.get("url")
+                if url and url not in USED_IMAGE_URLS and (info.get("size") or 0)>=20000:
+                    # search rank (index) = relevance; pehle size se sort hota tha, isliye galat badi image aati thi
+                    candidates.append((page.get("index", 999), url))
+            for _,url in sorted(candidates):
                 try:
                     res=requests.get(url,headers=IMG_HEADERS,timeout=25)
                     if res.status_code==200 and len(res.content)>15000 and _save_valid_image(res.content,path):
-                        USED_IMAGE_URLS.add(url); log("Wikimedia image:",query); return True
+                        USED_IMAGE_URLS.add(url); log("Wikimedia image:",term); return True
                 except Exception:
                     continue
         except Exception as ex:
             log("Wikimedia search failed:",ex)
     return False
+
+
+def _pexels_image(query, path):
+    """Optional: PEXELS_API_KEY secret ho to stock photo fallback (free key)."""
+    key = os.getenv("PEXELS_API_KEY")
+    if not key:
+        return False
+    try:
+        r = requests.get("https://api.pexels.com/v1/search", headers={"Authorization": key},
+                         params={"query": query, "per_page": 10, "orientation": "landscape"}, timeout=25)
+        r.raise_for_status()
+        for ph in r.json().get("photos", []):
+            url = ph["src"].get("large2x") or ph["src"].get("large")
+            if not url or url in USED_IMAGE_URLS:
+                continue
+            res = requests.get(url, timeout=25)
+            if res.status_code == 200 and _save_valid_image(res.content, path):
+                USED_IMAGE_URLS.add(url); log("Pexels image:", query); return True
+    except Exception as ex:
+        log("Pexels failed:", ex)
+    return False
+
+
+def fallback_image(tag, k):
+    """Koi bhi image na mile to dark gradient (pehle yahan NameError se bot crash hota tha)."""
+    from PIL import ImageDraw
+    path = f"{WORK}/img_fb_{tag}_{k}.jpg"
+    img = Image.new("RGB", (1920, 1080))
+    d = ImageDraw.Draw(img)
+    for y in range(1080):
+        c = int(15 + 35 * y / 1080)
+        d.line([(0, y), (1920, y)], fill=(c, c, c + 12))
+    img.save(path, "JPEG", quality=90)
+    return path
 
 
 def _ddgs_image(query, path):
@@ -305,15 +346,22 @@ def _ddgs_image(query, path):
     return False
 
 
-def scene_images(scene, need, tag):
+def scene_images(scene, need, tag, topic_en=""):
     query=(scene.get("image_query") or "").strip()
     if not query: query=" ".join(scene.get("keywords",[]))
-    if not query: query="historical documentary archive photograph"
+    if not query: query=topic_en or "historical documentary archive photograph"
+    alt=(scene.get("image_query_alt") or "").strip()
+    # specific -> simple -> topic ke saath: har step pichhle se zyada chauda, par topic se juda rehta hai
+    terms=[query]
+    if alt: terms.append(alt)
+    if topic_en:
+        terms += [f"{topic_en} {alt or query}".strip(), topic_en]
+    terms=list(dict.fromkeys(terms))
     paths=[]
-    for term in (query, f"{query} historical photograph", f"{query} archive image"):
+    for term in terms:
         if len(paths)>=need: break
         path=f"{WORK}/img_{tag}_{len(paths)}.jpg"
-        if _wikimedia_image(term,path) or _ddgs_image(term,path):
+        if _wikimedia_image(term,path) or _pexels_image(term,path) or _ddgs_image(term,path):
             paths.append(path)
         time.sleep(0.4)
     return paths
@@ -335,10 +383,10 @@ def ken_burns_clip(img, dur, out, zoom_in=True):
          "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", out])
 
 
-def build_scene(idx, scene, mp3, dur):
+def build_scene(idx, scene, mp3, dur, topic_en=""):
     total = dur + 0.4
     n = max(1, math.ceil(total / IMG_SECONDS))
-    imgs = scene_images(scene, n, f"{idx:02d}")
+    imgs = scene_images(scene, n, f"{idx:02d}", topic_en)
     while len(imgs) < n:
         imgs.append(imgs[-1] if imgs else fallback_image(f"{idx:02d}", len(imgs)))
     seg = total / n
@@ -372,7 +420,7 @@ def write_srt(scenes, durs, path):
     lines, n, offset = [], 1, 0.0
     for sc, total in zip(scenes, durs):
         words = sc["narration"].split()
-        chunks = [" ".join(words[i:i + 7]) for i in range(0, len(words), 7)]
+        chunks = [" ".join(words[i:i + 6]) for i in range(0, len(words), 6)]
         speech = max(0.5, total - 0.4)
         weights = [max(1, len(c)) for c in chunks]
         tw = sum(weights)
@@ -395,8 +443,8 @@ def final_render(scene_files, srt_path, out_path):
     joined = f"{WORK}/joined.mp4"
     run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", joined])
 
-    style = ("FontName=Noto Sans Devanagari,FontSize=13,Bold=1,PrimaryColour=&H00FFFFFF,"
-             "OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,MarginV=28")
+    style = ("FontName=Noto Sans Devanagari,FontSize=27,Bold=1,PrimaryColour=&H00FFFFFF,"
+             "OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=0,MarginV=34,MarginL=40,MarginR=40")
     sub = f"subtitles={os.path.basename(srt_path)}:force_style='{style}'"
     music = sorted(glob.glob("assets/music/*.mp3"))
     cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", os.path.abspath(joined)]
@@ -486,7 +534,7 @@ def main():
     voices = make_voices([sc["narration"] for sc in scenes])
     for i, (sc, mp3) in enumerate(zip(scenes, voices)):
         dur = audio_duration(mp3)
-        sf, total = build_scene(i, sc, mp3, dur)
+        sf, total = build_scene(i, sc, mp3, dur, data.get("topic_english", ""))
         scene_files.append(sf)
         durs.append(total)
         log(f"scene {i + 1}/{len(scenes)} done ({total:.1f}s)")
