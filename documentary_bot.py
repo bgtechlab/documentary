@@ -21,6 +21,7 @@ from io import BytesIO
 from thumbnails import make_thumbnail
 import kokoro_voice
 import yt_schedule
+import stock
 
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.6-flash"  # pehle yahi, fail ho to auto-detect
@@ -119,6 +120,9 @@ def pick_topic():
         "Choose from history, science, space, technology, mysteries, culture, geography or biography. "
         'Return JSON: {"topic": "<topic in Hindi (Devanagari)>"}'
     )
+    done = stock.recent_titles()
+    if done:
+        p += " These are already made, so choose a clearly different subject: " + " | ".join(done)
     return gemini_json(p)["topic"]
 
 
@@ -466,6 +470,10 @@ def main():
     os.makedirs(WORK)
     os.makedirs(OUT, exist_ok=True)
 
+    if TOPIC.lower() == "auto" and PRIVACY == "private" and not stock.need_more():
+        log("Stock poora hai (ya aaj ke 5 ho chuke) - nayi video nahi.")
+        return
+
     topic = pick_topic()
     log("Topic:", topic)
     data = make_script(topic)
@@ -499,7 +507,9 @@ def main():
     data["description"] = (data["description"] +
                            "\n\nVisual sources: Wikimedia Commons and web image search. Licenses/attribution vary by source; verify reuse rights. Voice: AI generated.\n"
                            "इस वीडियो में AI वॉइस और स्टॉक फुटेज का उपयोग हुआ है।")
-    upload_youtube(video, thumb, data)
+    vid = upload_youtube(video, thumb, data)
+    if vid and PRIVACY == "private":
+        stock.record(topic, data["title"], vid)
     log("DONE")
 
 

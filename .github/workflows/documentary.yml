@@ -23,6 +23,7 @@ on:
 
 permissions:
   contents: write
+  actions: write   # stock bharne ke liye agla run khud shuru karta hai
 
 concurrency:
   group: documentary
@@ -56,6 +57,7 @@ jobs:
           key: kokoro-model-v1.0
 
       - name: Run documentary bot
+        id: bot
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
@@ -70,14 +72,21 @@ jobs:
       - name: Schedule state save karo
         if: always()
         run: |
-          [ -d yt_slots ] || exit 0
           git config user.name "documentary-bot"
           git config user.email "documentary-bot@users.noreply.github.com"
-          git add -A yt_slots
+          for f in yt_slots topics.json; do
+            if [ -e "$f" ]; then git add -A "$f"; fi
+          done
           git diff --cached --quiet && exit 0
           git commit -m "chore: update YouTube schedule [skip ci]"
           git pull --rebase --autostash
           git push
+
+      - name: Stock kam ho to agli video
+        if: steps.bot.outputs.more == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run documentary.yml --ref "$GITHUB_REF_NAME" -f topic=auto -f minutes=7 -f privacy=private
 
       - name: Save video as artifact
         if: always()
