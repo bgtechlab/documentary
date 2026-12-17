@@ -83,7 +83,7 @@ def candidate_models():
     return _MODELS
 
 
-def gemini_json(prompt, retries=2):
+def _gemini_json(prompt, retries=2):
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.8},
@@ -110,6 +110,49 @@ def gemini_json(prompt, retries=2):
                 log("Gemini retry", i + 1, last)
                 time.sleep(5 * (i + 1))
     raise RuntimeError(f"Gemini failed: {last}")
+
+
+def openrouter_json(prompt):
+    """Backup AI: OpenRouter free model (OPENROUTER_API_KEY secret). Model: OPENROUTER_MODEL env var."""
+    key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("OPENROUTER_API_KEY missing")
+    models = [m.strip() for m in (os.getenv("OPENROUTER_MODEL") or
+              "meta-llama/llama-3.3-70b-instruct:free,google/gemma-3-27b-it:free").split(",") if m.strip()]
+    last = None
+    for model in models:
+        body = {"model": model, "temperature": 0.8, "messages": [{"role": "user", "content": prompt}]}
+        for i in range(2):
+            try:
+                r = requests.post("https://openrouter.ai/api/v1/chat/completions",
+                                  headers={"Authorization": f"Bearer {key}"}, json=body, timeout=180)
+                r.raise_for_status()
+                txt = r.json()["choices"][0]["message"]["content"]
+                txt = re.sub(r"^```(?:json)?|```$", "", txt.strip()).strip()
+                try:
+                    return json.loads(txt)
+                except json.JSONDecodeError:
+                    m = re.search(r"\{.*\}", txt, re.S)
+                    return json.loads(m.group(0))
+            except Exception as e:
+                last = f"{model}: {e}"
+                log("OpenRouter retry", i + 1, last)
+                time.sleep(10 * (i + 1))
+    raise RuntimeError(f"OpenRouter failed: {last}")
+
+
+def gemini_json(prompt, retries=2):
+    """Pehle Gemini; fail ho (ya key na ho) to OpenRouter."""
+    err = "GEMINI_API_KEY missing"
+    if GEMINI_KEY:
+        try:
+            return _gemini_json(prompt, retries)
+        except Exception as e:
+            err = str(e)
+    if not os.getenv("OPENROUTER_API_KEY", "").strip():
+        raise RuntimeError(err)
+    log("Gemini fail -> OpenRouter:", err[:200])
+    return openrouter_json(prompt)
 
 
 def pick_topic():
@@ -511,8 +554,8 @@ def upload_youtube(video, thumb, meta):
 
 # ------------------------------------------------------------------ main
 def main():
-    if not GEMINI_KEY:
-        sys.exit("GEMINI_API_KEY missing")
+    if not GEMINI_KEY and not os.getenv("OPENROUTER_API_KEY", "").strip():
+        sys.exit("GEMINI_API_KEY (ya OPENROUTER_API_KEY) missing")
     log("Image search: Wikimedia Commons first, DDGS/Bing fallback; no API key required.")
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)

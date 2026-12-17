@@ -1,4 +1,4 @@
-"""7 din ka video stock: roz zyada se zyada 5 video, stock bharte hi band."""
+"""7 din ka video stock (roz 2 video = 14): roz zyada se zyada 5 video, stock bharte hi band."""
 import json
 import os
 from datetime import datetime
@@ -6,7 +6,9 @@ from pathlib import Path
 
 import yt_schedule
 
-STOCK_DAYS = 7    # roz 1 video public hoti hai, to 7 video = 7 din
+PER_DAY = 2       # roz 2 video public hoti hain (YT_SCHEDULE_TIMES me 2 time)
+STOCK_DAYS = 7
+STOCK_VIDEOS = STOCK_DAYS * PER_DAY
 DAILY_MAX = 5
 HISTORY = Path("topics.json")
 
@@ -31,7 +33,7 @@ def made_today(now=None):
 
 
 def need_more(now=None):
-    return queued(now) < STOCK_DAYS and made_today(now) < DAILY_MAX
+    return queued(now) < STOCK_VIDEOS and made_today(now) < DAILY_MAX
 
 
 def recent_titles(limit=150):
