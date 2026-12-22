@@ -4,7 +4,7 @@ documentary_bot.py - Hindi Documentary Video Bot (5-10 min, faceless)
 
 Pipeline:
   Topic -> Gemini script (scenes) -> Kokoro Hindi male voice (backup: edge-tts Madhur)
-  -> Pexels images -> ffmpeg (Ken Burns + subtitles + music)
+  -> Wikimedia/Pexels images -> ffmpeg (Ken Burns, crossfade, color grade, subtitles, BGM)
   -> Pillow thumbnail (thumbnails.py, 4 styles) -> YouTube upload (default: private)
 
 ENV (GitHub Secrets):
@@ -15,13 +15,13 @@ ENV (workflow inputs):
 """
 import os, sys, json, re, math, glob, random, subprocess, time, shutil
 import requests
-from ddgs import DDGS
 from PIL import Image
 from io import BytesIO
 from thumbnails import make_thumbnail
 import kokoro_voice
 import yt_schedule
 import stock
+import editing
 
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.6-flash"  # pehle yahi, fail ho to auto-detect
@@ -34,6 +34,8 @@ W, H, FPS = 1280, 720, 25
 WORK = "work"
 OUT = "output"
 IMG_SECONDS = 6  # ek image kitni der dikhegi
+FADE = 0.6  # do images ke beech crossfade (sec)
+SCENE_FADE = 0.25  # do scene ke beech halka fade
 
 
 def log(*a):
@@ -307,7 +309,14 @@ def _wikimedia_image(query, path):
             params = {"action":"query","format":"json","generator":"search","gsrsearch":term,
                       "gsrnamespace":6,"gsrlimit":10,"prop":"imageinfo",
                       "iiprop":"url|size|mime","iiurlwidth":1600}
-            r = requests.get(api, params=params, headers=IMG_HEADERS, timeout=25)
+            for wait in (0, 8, 20):
+                time.sleep(wait)
+                r = requests.get(api, params=params, headers=IMG_HEADERS, timeout=25)
+                if r.status_code == 429:
+                    continue
+                r.raise_for_status()
+                if "error" not in r.json():
+                    break
             r.raise_for_status()
             pages = r.json().get("query",{}).get("pages",{})
             candidates=[]
@@ -318,6 +327,8 @@ def _wikimedia_image(query, path):
                 info=infos[0]
                 if info.get("mime") not in ("image/jpeg", "image/png"):
                     continue
+                if not editing.good_photo(page.get("title", ""), info.get("width", 0), info.get("height", 0)):
+                    continue
                 url=info.get("thumburl") or info.get("url")
                 if url and url not in USED_IMAGE_URLS and (info.get("size") or 0)>=20000:
                     # search rank (index) = relevance; pehle size se sort hota tha, isliye galat badi image aati thi
@@ -325,6 +336,9 @@ def _wikimedia_image(query, path):
             for _,url in sorted(candidates):
                 try:
                     res=requests.get(url,headers=IMG_HEADERS,timeout=25)
+                    if res.status_code == 429:
+                        time.sleep(8)
+                        res=requests.get(url,headers=IMG_HEADERS,timeout=25)
                     if res.status_code==200 and len(res.content)>15000 and _save_valid_image(res.content,path):
                         USED_IMAGE_URLS.add(url); log("Wikimedia image:",term); return True
                 except Exception:
@@ -368,27 +382,6 @@ def fallback_image(tag, k):
     return path
 
 
-def _ddgs_image(query, path):
-    for backend in ("bing","duckduckgo",None):
-        try:
-            with DDGS() as ddgs:
-                opts={"max_results":15}
-                if backend: opts["backend"]=backend
-                results=list(ddgs.images(query,**opts))
-            for item in results:
-                url=item.get("image") or item.get("url")
-                if not url or url in USED_IMAGE_URLS: continue
-                try:
-                    res=requests.get(url,headers=IMG_HEADERS,timeout=25,allow_redirects=True)
-                    if res.status_code==200 and len(res.content)>18000 and _save_valid_image(res.content,path):
-                        USED_IMAGE_URLS.add(url); log("DDGS image:",query); return True
-                except Exception:
-                    continue
-        except Exception as ex:
-            log("DDGS backend failed:",backend,ex)
-    return False
-
-
 def scene_images(scene, need, tag, topic_en=""):
     query=(scene.get("image_query") or "").strip()
     if not query: query=" ".join(scene.get("keywords",[]))
@@ -404,50 +397,29 @@ def scene_images(scene, need, tag, topic_en=""):
     for term in terms:
         if len(paths)>=need: break
         path=f"{WORK}/img_{tag}_{len(paths)}.jpg"
-        if _wikimedia_image(term,path) or _pexels_image(term,path) or _ddgs_image(term,path):
+        if _wikimedia_image(term,path) or _pexels_image(term,path):
             paths.append(path)
         time.sleep(0.4)
     return paths
 
 
 # ------------------------------------------------------------------ Video
-def ken_burns_clip(img, dur, out, zoom_in=True):
-    frames = max(1, int(round(dur * FPS)))
-    if zoom_in:
-        z = "min(1+0.0012*on,1.25)"
-    else:
-        z = "max(1.25-0.0012*on,1.0)"
-    vf = (
-        "scale=2560:1440:force_original_aspect_ratio=increase,crop=2560:1440,"
-        f"zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS},"
-        "format=yuv420p"
-    )
-    run(["ffmpeg", "-y", "-loglevel", "error", "-i", img, "-vf", vf,
-         "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", out])
-
-
 def build_scene(idx, scene, mp3, dur, topic_en=""):
     total = dur + 0.4
     n = max(1, math.ceil(total / IMG_SECONDS))
     imgs = scene_images(scene, n, f"{idx:02d}", topic_en)
-    while len(imgs) < n:
-        imgs.append(imgs[-1] if imgs else fallback_image(f"{idx:02d}", len(imgs)))
+    if not imgs:
+        # nayi photo na mile to isi video ki pehle wali sahi photo dobara
+        old = sorted(p for p in glob.glob(f"{WORK}/img_*.jpg") if "img_fb_" not in p)
+        imgs = old[idx % len(old):][:n] if old else [fallback_image(f"{idx:02d}", 0)]
     seg = total / n
     clips = []
-    for k, im in enumerate(imgs):
+    for k in range(n):
         c = f"{WORK}/s{idx:02d}_c{k}.mp4"
-        ken_burns_clip(im, seg, c, zoom_in=((idx + k) % 2 == 0))
+        editing.make_clip(imgs[k % len(imgs)], seg + (FADE if k < n - 1 else 0), c, idx + k, W, H, FPS, run)
         clips.append(c)
-    lst = f"{WORK}/s{idx:02d}_list.txt"
-    with open(lst, "w") as f:
-        for c in clips:
-            f.write(f"file '{os.path.abspath(c)}'\n")
-    vid = f"{WORK}/s{idx:02d}_v.mp4"
-    run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", vid])
     final = f"{WORK}/scene_{idx:02d}.mp4"
-    run(["ffmpeg", "-y", "-loglevel", "error", "-i", vid, "-i", mp3,
-         "-af", "apad", "-t", f"{total:.3f}", "-c:v", "copy",
-         "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "160k", final])
+    editing.join_scene(clips, mp3, seg, total, final, FADE, SCENE_FADE, run)
     return final, total
 
 
@@ -459,26 +431,7 @@ def srt_time(t):
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
-def write_srt(scenes, durs, path):
-    lines, n, offset = [], 1, 0.0
-    for sc, total in zip(scenes, durs):
-        words = sc["narration"].split()
-        chunks = [" ".join(words[i:i + 6]) for i in range(0, len(words), 6)]
-        speech = max(0.5, total - 0.4)
-        weights = [max(1, len(c)) for c in chunks]
-        tw = sum(weights)
-        t = offset
-        for c, w in zip(chunks, weights):
-            d = speech * w / tw
-            lines += [str(n), f"{srt_time(t)} --> {srt_time(t + d)}", c, ""]
-            n += 1
-            t += d
-        offset += total
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
-
-
-def final_render(scene_files, srt_path, out_path):
+def final_render(scene_files, ass_path, total, out_path):
     lst = f"{WORK}/all.txt"
     with open(lst, "w") as f:
         for s in scene_files:
@@ -486,21 +439,22 @@ def final_render(scene_files, srt_path, out_path):
     joined = f"{WORK}/joined.mp4"
     run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", joined])
 
-    style = ("FontName=Noto Sans Devanagari,FontSize=27,Bold=1,PrimaryColour=&H00FFFFFF,"
-             "OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=0,MarginV=34,MarginL=40,MarginR=40")
-    sub = f"subtitles={os.path.basename(srt_path)}:force_style='{style}'"
-    music = sorted(glob.glob("assets/music/*.mp3"))
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", os.path.abspath(joined)]
-    if music:
-        cmd += ["-stream_loop", "-1", "-i", os.path.abspath(random.choice(music)),
-                "-filter_complex",
-                f"[0:v]{sub}[v];[1:a]volume=0.07[m];[0:a][m]amix=inputs=2:duration=first:dropout_transition=0[a]",
-                "-map", "[v]", "-map", "[a]"]
+    # assets/music me mp3 ho to wahi, warna khud banaya hua BGM
+    tracks = sorted(glob.glob("assets/music/*.mp3"))
+    if tracks:
+        bgm = os.path.abspath(random.choice(tracks))
     else:
-        cmd += ["-vf", sub, "-map", "0:v", "-map", "0:a"]
-    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", os.path.abspath(out_path)]
-    run(cmd, cwd=WORK)  # cwd=WORK taaki subtitles path simple rahe
+        bgm = os.path.abspath(f"{WORK}/bgm.wav")
+        editing.make_bgm(bgm)
+    graph = (f"[0:v]ass={os.path.basename(ass_path)}:shaping=complex[v];"
+             "[0:a]asplit=2[voice][key];"
+             f"[1:a]volume=0.22,afade=t=in:d=2,afade=t=out:st={max(0, total - 3):.3f}:d=3[m];"
+             "[m][key]sidechaincompress=threshold=0.03:ratio=4:attack=40:release=500[duck];"
+             "[voice][duck]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]")
+    run(["ffmpeg", "-y", "-loglevel", "error", "-i", os.path.abspath(joined), "-stream_loop", "-1", "-i", bgm,
+         "-filter_complex", graph, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast",
+         "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}",
+         "-movflags", "+faststart", os.path.abspath(out_path)], cwd=WORK)  # cwd=WORK taaki subtitle path simple rahe
 
 
 # ------------------------------------------------------------------ YouTube
@@ -556,7 +510,7 @@ def upload_youtube(video, thumb, meta):
 def main():
     if not GEMINI_KEY and not os.getenv("OPENROUTER_API_KEY", "").strip():
         sys.exit("GEMINI_API_KEY (ya OPENROUTER_API_KEY) missing")
-    log("Image search: Wikimedia Commons first, DDGS/Bing fallback; no API key required.")
+    log("Image search: Wikimedia Commons (Pexels key ho to backup).")
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
     os.makedirs(OUT, exist_ok=True)
@@ -583,11 +537,11 @@ def main():
         log(f"scene {i + 1}/{len(scenes)} done ({total:.1f}s)")
 
     log("Total length: %.1f min" % (sum(durs) / 60))
-    srt = f"{WORK}/subs.srt"
-    write_srt(scenes, durs, srt)
+    ass = f"{WORK}/subs.ass"
+    editing.write_ass(scenes, durs, ass)
 
     video = f"{OUT}/documentary.mp4"
-    final_render(scene_files, srt, video)
+    final_render(scene_files, ass, sum(durs), video)
 
     bg = next(iter(sorted(glob.glob(f"{WORK}/img_*.jpg"))), None)
     thumb = f"{OUT}/thumbnail.jpg"
@@ -596,7 +550,7 @@ def main():
         log("Thumbnail style:", style)
 
     data["description"] = (data["description"] +
-                           "\n\nVisual sources: Wikimedia Commons and web image search. Licenses/attribution vary by source; verify reuse rights. Voice: AI generated.\n"
+                           "\n\nVisual sources: Wikimedia Commons and stock photo sources. Licenses/attribution vary by source; verify reuse rights. Voice: AI generated.\n"
                            "इस वीडियो में AI वॉइस और स्टॉक फुटेज का उपयोग हुआ है।")
     vid = upload_youtube(video, thumb, data)
     if vid and PRIVACY == "private":
