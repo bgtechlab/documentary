@@ -44,7 +44,11 @@ def search(query):
         "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 40,
         "gsrsearch": "filetype:bitmap " + query, "prop": "imageinfo",
         "iiprop": "url|size|mime", "iiurlwidth": 1920})
-    return sorted(r.json().get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
+    data = r.json()
+    if not data.get("query"):
+        print("Wikimedia khali:", query, str(data)[:300])
+    time.sleep(1)
+    return sorted(data.get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
 
 
 def candidates(queries, used):
@@ -72,6 +76,34 @@ def candidates(queries, used):
             time.sleep(2)
             if len(out) >= 4:
                 return out
+    return out
+
+
+def web_candidates(query, used):
+    """Wikimedia se kuch na mile to web image search (bot bhi yahi backup use karta hai)."""
+    from ddgs import DDGS
+    out = []
+    try:
+        with DDGS() as ddgs:
+            results = list(ddgs.images(query, max_results=25))
+    except Exception as e:
+        print("Web search fail:", e)
+        return out
+    for item in results:
+        url = item.get("image")
+        if not url or url in used or re.search(r"alamy|shutterstock|getty|istock|dreamstime|123rf", url):
+            continue
+        try:
+            img = Image.open(io.BytesIO(get(url).content)).convert("RGB")
+        except Exception:
+            continue
+        if img.width < 1000 or not 1.2 <= img.width / img.height <= 2.4:
+            continue
+        gray = img.resize((640, int(640 * img.height / img.width))).convert("L")
+        sharp = float(np.asarray(gray.filter(ImageFilter.FIND_EDGES), dtype=float).var())
+        out.append({"title": url, "img": img, "sharp": sharp, "rank": len(out), "page": item.get("url", url)})
+        if len(out) >= 4:
+            break
     return out
 
 
@@ -107,7 +139,7 @@ def gemini_pick(narration, cands):
 
 
 def pick(narration, queries, used):
-    cands = candidates(queries, used) or candidates(["Kuldhara", "Jaisalmer ruins", "Jaisalmer"], used)
+    cands = candidates(queries, used) or web_candidates(queries[0], used) or candidates(["Jaisalmer"], used)
     if not cands:
         raise RuntimeError("Photo nahi mili: " + str(queries))
     best = gemini_pick(narration, cands)
