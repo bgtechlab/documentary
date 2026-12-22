@@ -4,5 +4,4 @@ Pillow
 google-api-python-client
 google-auth
 google-auth-oauthlib
-ddgs
 kokoro-onnx==0.6.1
