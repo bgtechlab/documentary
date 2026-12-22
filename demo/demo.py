@@ -15,7 +15,7 @@ SCENES = [  # (narration, [search queries])
     ("लगभग दो सौ साल पहले यहाँ पालीवाल ब्राह्मण रहते थे।", ["Kuldhara houses ruins", "Kuldhara"]),
     ("फिर एक दिन यह पूरा गाँव वीरान हो गया।", ["Kuldhara deserted street", "Kuldhara ruins"]),
     ("लोककथा कहती है कि लोग रातों रात यहाँ से चले गए।", ["Kuldhara temple", "Kuldhara Rajasthan"]),
-    ("पर इतिहासकार पानी की कमी और भारी कर को भी वजह मानते हैं।", ["Thar desert Jaisalmer landscape", "Jaisalmer desert"]),
+    ("पर इतिहासकार पानी की कमी और भारी कर को भी वजह मानते हैं।", ["Thar desert sand dunes", "Thar desert landscape"]),
 ]
 
 
@@ -40,10 +40,14 @@ def get(url, **kw):
 
 
 def search(query):
-    r = get("https://commons.wikimedia.org/w/api.php", params={
-        "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 40,
-        "gsrsearch": "filetype:bitmap " + query, "prop": "imageinfo",
-        "iiprop": "url|size|mime", "iiurlwidth": 1920})
+    for wait in (0, 10, 25):
+        time.sleep(wait)
+        r = get("https://commons.wikimedia.org/w/api.php", params={
+            "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 40,
+            "gsrsearch": "filetype:bitmap " + query, "prop": "imageinfo",
+            "iiprop": "url|size|mime", "iiurlwidth": 1920})
+        if r.json().get("query"):
+            break
     data = r.json()
     if not data.get("query"):
         print("Wikimedia khali:", query, str(data)[:300])
@@ -59,7 +63,7 @@ def candidates(queries, used):
             title = p["title"]
             if title in used or i.get("mime") != "image/jpeg" or i.get("width", 0) < 1200:
                 continue
-            if not 1.2 <= i["width"] / i["height"] <= 2.4 or re.search(r"map|logo|diagram|plan|sign|board", title, re.I):
+            if not 1.2 <= i["width"] / i["height"] <= 2.4 or re.search(r"map|logo|diagram|plan\b|sign|board|hotel|resort|museum|station|airport", title, re.I):
                 continue
             if any(c["title"] == title for c in out):
                 continue

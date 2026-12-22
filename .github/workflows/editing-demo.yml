@@ -5,7 +5,7 @@ on:
     branches: [demo-editing]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   demo:
@@ -32,3 +32,10 @@ jobs:
           name: editing-demo
           path: output/
           retention-days: 7
+      - name: Demo ko isi branch me rakho
+        run: |
+          mkdir -p demo/out && cp output/demo.mp4 output/credits.txt demo/out/
+          git config user.name "documentary-bot"
+          git config user.email "documentary-bot@users.noreply.github.com"
+          git add -f demo/out
+          git commit -m "demo: output [skip ci]" && git push
