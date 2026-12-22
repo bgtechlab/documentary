@@ -2,8 +2,6 @@ name: Check Keys
 
 on:
   workflow_dispatch:
-  push:
-    branches: [multi-ai]
 
 permissions:
   contents: read
