@@ -180,13 +180,36 @@ def srt_time(t):
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
 
-def chunks(sentence, limit=7):
+def chunks(sentence, limit=12):
     """Poora vaakya; lamba ho to do barabar hisso me."""
     words = sentence.split()
     if len(words) <= limit + 2:
         return [sentence]
     half = (len(words) + 1) // 2
     return [" ".join(words[:half]), " ".join(words[half:])]
+
+
+def write_ass(srt_path, ass_path):
+    """Hindi matra sahi jagah dikhe isliye ASS + complex shaping."""
+    head = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1280
+PlayResY: 720
+WrapStyle: 0
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: D,Noto Sans Devanagari,54,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,4,2,2,110,110,60,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    lines = []
+    for block in open(srt_path, encoding="utf-8").read().strip().split("\n\n"):
+        _, times, *text = block.split("\n")
+        start, end = (x.strip().replace(",", ".")[1:-1] for x in times.split("-->"))
+        lines.append(f"Dialogue: 0,{start},{end},D,,0,0,0,,{' '.join(text)}")
+    open(ass_path, "w", encoding="utf-8").write(head + "\n".join(lines) + "\n")
 
 
 def clip(img_path, dur, out, k):
@@ -250,9 +273,8 @@ def main():
         kind = ["fade", "dissolve", "fadeblack", "smoothleft"][(i - 1) % 4]
         graph.append(f"[{last}][{i}:v]xfade=transition={kind}:duration={FADE}:offset={offset:.3f}[x{i}]")
         last = f"x{i}"
-    style = ("FontName=Noto Sans Devanagari,FontSize=22,Bold=1,PrimaryColour=&H00FFFFFF,"
-             "OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=28,MarginL=40,MarginR=40")
-    graph.append(f"[{last}]subtitles=work/subs.srt:force_style='{style}',"
+    write_ass("work/subs.srt", "work/subs.ass")
+    graph.append(f"[{last}]ass=work/subs.ass:shaping=complex,"
                  f"fade=t=in:d=0.6,fade=t=out:st={t - 0.8:.3f}:d=0.8[v]")
     graph.append("".join(f"[{k + i}:a]" for i in range(k)) + f"concat=n={k}:v=0:a=1,aresample=44100,asplit=2[voice][key]")
     graph.append(f"[{2 * k}:a]volume=0.22,afade=t=in:d=1.5,afade=t=out:st={t - 2:.3f}:d=2[m]")
