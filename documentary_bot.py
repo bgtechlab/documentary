@@ -23,9 +23,9 @@ import yt_schedule
 import stock
 import yt_auth
 import editing
+import notify
+import ai
 
-GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.6-flash"  # pehle yahi, fail ho to auto-detect
 TOPIC = (os.getenv("TOPIC") or "auto").strip()
 MINUTES = max(5, min(10, int(os.getenv("MINUTES") or 7)))
 PRIVACY = os.getenv("PRIVACY", "private")
@@ -52,112 +52,6 @@ def run(cmd, **kw):
     return r.stdout
 
 
-# ------------------------------------------------------------------ Gemini
-_MODELS = None
-_BAD = ("lite", "image", "tts", "live", "audio", "embedding", "robotics", "computer", "thinking", "exp", "vision")
-
-
-def candidate_models():
-    """Account me jo Gemini flash models available hain unki list (naye pehle)."""
-    global _MODELS
-    if _MODELS is not None:
-        return _MODELS
-    names = []
-    if GEMINI_MODEL:
-        names.append(GEMINI_MODEL)
-    try:
-        r = requests.get("https://generativelanguage.googleapis.com/v1beta/models",
-                         params={"key": GEMINI_KEY, "pageSize": 200}, timeout=30)
-        r.raise_for_status()
-        stable, preview = [], []
-        for m in r.json().get("models", []):
-            n = m["name"].split("/")[-1]
-            if "generateContent" not in m.get("supportedGenerationMethods", []):
-                continue
-            if "flash" not in n or any(b in n for b in _BAD):
-                continue
-            (preview if "preview" in n else stable).append(n)
-        names += sorted(stable, reverse=True) + sorted(preview, reverse=True)
-    except Exception as e:
-        log("Model list fetch failed:", e)
-    names += ["gemini-flash-latest", "gemini-2.5-flash"]
-    _MODELS = list(dict.fromkeys(names))
-    log("Gemini models to try:", _MODELS[:6])
-    return _MODELS
-
-
-def _gemini_json(prompt, retries=2):
-    body = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.8},
-    }
-    last = None
-    for model in candidate_models():
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
-        for i in range(retries):
-            try:
-                r = requests.post(url, json=body, timeout=180)
-                if r.status_code in (400, 404):
-                    last = f"{model}: HTTP {r.status_code} {r.text[:200]}"
-                    log("model skip:", last)
-                    break  # agla model try karo
-                r.raise_for_status()
-                txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                txt = re.sub(r"^```(?:json)?|```$", "", txt.strip()).strip()
-                data = json.loads(txt)
-                global _MODELS
-                _MODELS = [model]  # chalne wala model yaad rakho
-                return data
-            except Exception as e:
-                last = f"{model}: {e}"
-                log("Gemini retry", i + 1, last)
-                time.sleep(5 * (i + 1))
-    raise RuntimeError(f"Gemini failed: {last}")
-
-
-def openrouter_json(prompt):
-    """Backup AI: OpenRouter free model (OPENROUTER_API_KEY secret). Model: OPENROUTER_MODEL env var."""
-    key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    if not key:
-        raise RuntimeError("OPENROUTER_API_KEY missing")
-    models = [m.strip() for m in (os.getenv("OPENROUTER_MODEL") or
-              "meta-llama/llama-3.3-70b-instruct:free,google/gemma-3-27b-it:free").split(",") if m.strip()]
-    last = None
-    for model in models:
-        body = {"model": model, "temperature": 0.8, "messages": [{"role": "user", "content": prompt}]}
-        for i in range(2):
-            try:
-                r = requests.post("https://openrouter.ai/api/v1/chat/completions",
-                                  headers={"Authorization": f"Bearer {key}"}, json=body, timeout=180)
-                r.raise_for_status()
-                txt = r.json()["choices"][0]["message"]["content"]
-                txt = re.sub(r"^```(?:json)?|```$", "", txt.strip()).strip()
-                try:
-                    return json.loads(txt)
-                except json.JSONDecodeError:
-                    m = re.search(r"\{.*\}", txt, re.S)
-                    return json.loads(m.group(0))
-            except Exception as e:
-                last = f"{model}: {e}"
-                log("OpenRouter retry", i + 1, last)
-                time.sleep(10 * (i + 1))
-    raise RuntimeError(f"OpenRouter failed: {last}")
-
-
-def gemini_json(prompt, retries=2):
-    """Pehle Gemini; fail ho (ya key na ho) to OpenRouter."""
-    err = "GEMINI_API_KEY missing"
-    if GEMINI_KEY:
-        try:
-            return _gemini_json(prompt, retries)
-        except Exception as e:
-            err = str(e)
-    if not os.getenv("OPENROUTER_API_KEY", "").strip():
-        raise RuntimeError(err)
-    log("Gemini fail -> OpenRouter:", err[:200])
-    return openrouter_json(prompt)
-
-
 def pick_topic():
     if TOPIC.lower() != "auto":
         return TOPIC
@@ -169,7 +63,7 @@ def pick_topic():
     done = stock.recent_titles()
     if done:
         p += " These are already made, so choose a clearly different subject: " + " | ".join(done)
-    return gemini_json(p)["topic"]
+    return ai.ask_json(p)["topic"]
 
 
 HOOK_STYLES = (
@@ -234,7 +128,7 @@ Return ONLY JSON:
   "tags": ["tag1", "tag2", "... 10 tags, mix Hindi and English"],
   "scenes": [ {{"narration": "...", "image_query": "specific visual search phrase in English", "image_query_alt": "simple 2-3 word subject"}} ]
 }}"""
-    data = gemini_json(p)
+    data = ai.ask_json(p)
     scenes = [s for s in data.get("scenes", []) if s.get("narration")]
     if len(scenes) < 5:
         raise RuntimeError("Script too short")
@@ -510,8 +404,8 @@ def upload_youtube(video, thumb, meta):
 
 # ------------------------------------------------------------------ main
 def main():
-    if not GEMINI_KEY and not os.getenv("OPENROUTER_API_KEY", "").strip():
-        sys.exit("GEMINI_API_KEY (ya OPENROUTER_API_KEY) missing")
+    if not ai.has_any_key():
+        sys.exit("GEMINI_API_KEY / GROQ_API_KEY / OPENROUTER_API_KEY missing")
     log("Image search: Wikimedia Commons (Pexels key ho to backup).")
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
@@ -557,8 +451,19 @@ def main():
     vid = upload_youtube(video, thumb, data)
     if vid and PRIVACY == "private":
         stock.record(topic, data["title"], vid)
+    if vid:
+        when = "Private hai, tay samay par public hogi." if PRIVACY == "private" else f"Privacy: {PRIVACY}"
+        notify.send(f"✅ Video upload ho gayi\n{data['title']}\nhttps://youtu.be/{vid}\n{when}")
+    else:
+        notify.send(f"⚠️ Video ban gayi par YouTube par upload NAHI hui\n{data['title']}\nYouTube secrets jaanchiye.")
     log("DONE")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException as e:  # SystemExit bhi
+        if not (isinstance(e, SystemExit) and not e.code):
+            reason = re.sub(r"(key=)[^&\s]+", r"\1***", str(e))[:600]
+            notify.send(f"❌ Documentary Bot fail ho gaya\n{reason}")
+        raise
