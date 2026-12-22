@@ -28,16 +28,22 @@ def run(cmd):
 
 
 # ---------------------------------------------------------------- images
-def search(query):
-    for attempt in range(3):
-        r = requests.get("https://commons.wikimedia.org/w/api.php", headers=UA, timeout=30, params={
-            "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 20,
-            "gsrsearch": "filetype:bitmap " + query, "prop": "imageinfo",
-            "iiprop": "url|size|mime", "iiurlwidth": 1920})
+def get(url, **kw):
+    """429 par ruk kar dobara koshish."""
+    for attempt in range(5):
+        r = requests.get(url, headers=UA, timeout=30, **kw)
         if r.status_code != 429:
             break
-        time.sleep(5 * (attempt + 1))
+        time.sleep(8 * (attempt + 1))
     r.raise_for_status()
+    return r
+
+
+def search(query):
+    r = get("https://commons.wikimedia.org/w/api.php", params={
+        "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 40,
+        "gsrsearch": "filetype:bitmap " + query, "prop": "imageinfo",
+        "iiprop": "url|size|mime", "iiurlwidth": 1920})
     return sorted(r.json().get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
 
 
@@ -54,8 +60,7 @@ def candidates(queries, used):
             if any(c["title"] == title for c in out):
                 continue
             try:
-                res = requests.get(i.get("thumburl") or i["url"], headers=UA, timeout=30)
-                res.raise_for_status()
+                res = get(i.get("thumburl") or i["url"])
                 img = Image.open(io.BytesIO(res.content)).convert("RGB")
             except Exception as e:
                 print("download fail:", e)
@@ -64,8 +69,8 @@ def candidates(queries, used):
             sharp = float(np.asarray(gray.filter(ImageFilter.FIND_EDGES), dtype=float).var())
             out.append({"title": title, "img": img, "sharp": sharp, "rank": len(out),
                         "page": i.get("descriptionurl", "")})
-            time.sleep(0.5)
-            if len(out) >= 6:
+            time.sleep(2)
+            if len(out) >= 4:
                 return out
     return out
 
@@ -102,7 +107,7 @@ def gemini_pick(narration, cands):
 
 
 def pick(narration, queries, used):
-    cands = candidates(queries, used)
+    cands = candidates(queries, used) or candidates(["Kuldhara", "Jaisalmer ruins", "Jaisalmer"], used)
     if not cands:
         raise RuntimeError("Photo nahi mili: " + str(queries))
     best = gemini_pick(narration, cands)
