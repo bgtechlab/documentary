@@ -21,6 +21,7 @@ from thumbnails import make_thumbnail
 import kokoro_voice
 import yt_schedule
 import stock
+import yt_auth
 import editing
 
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
@@ -459,9 +460,10 @@ def final_render(scene_files, ass_path, total, out_path):
 
 # ------------------------------------------------------------------ YouTube
 def upload_youtube(video, thumb, meta):
-    cid, sec, rt = os.getenv("YT_CLIENT_ID"), os.getenv("YT_CLIENT_SECRET"), os.getenv("YT_REFRESH_TOKEN")
+    cid, sec, rt = yt_auth.load()
     if not (cid and sec and rt):
-        log("YouTube secrets nahi mile - upload skip.")
+        log("YouTube secrets adhure hain - upload skip. client_id=%s client_secret=%s refresh_token=%s"
+            % (bool(cid), bool(sec), bool(rt)))
         return None
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build

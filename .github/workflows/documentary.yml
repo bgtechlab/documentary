@@ -65,6 +65,7 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          YOUTUBE_TOKEN: ${{ secrets.YOUTUBE_TOKEN }}
           TOPIC: ${{ github.event.inputs.topic }}
           MINUTES: ${{ github.event.inputs.minutes }}
           PRIVACY: ${{ github.event.inputs.privacy }}
