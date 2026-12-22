@@ -9,8 +9,6 @@ import requests
 GEMINI = "https://generativelanguage.googleapis.com/v1beta/models"
 GROQ = "https://api.groq.com/openai/v1"
 GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.6-flash"
-_BAD = ("lite", "image", "tts", "live", "audio", "embedding", "robotics", "computer", "thinking", "exp", "vision")
-_MODELS = None
 
 
 def log(*a):
@@ -39,48 +37,30 @@ def parse_json(text):
         return json.loads(m.group(0))
 
 
-def gemini_models(keys):
-    global _MODELS
-    if _MODELS is None:
-        names = [GEMINI_MODEL]
-        for key in keys:
-            try:
-                r = requests.get(GEMINI, headers={"x-goog-api-key": key}, params={"pageSize": 200}, timeout=30)
-                r.raise_for_status()
-                found = [m["name"].split("/")[-1] for m in r.json().get("models", [])
-                         if "generateContent" in m.get("supportedGenerationMethods", [])]
-                found = [n for n in found if "flash" in n and not any(b in n for b in _BAD)]
-                names += sorted(found, key=lambda n: ("preview" not in n, n), reverse=True)
-                break
-            except Exception as e:
-                log("Model list fetch failed:", e)
-        _MODELS = list(dict.fromkeys(names + ["gemini-flash-latest"]))[:5]
-        log("Gemini models to try:", _MODELS)
-    return _MODELS
-
-
-def gemini(prompt, keys):
+def gemini(prompt, keys, waits=(0, 30, 90)):
+    """Sirf GEMINI_MODEL (3.6-flash). Server busy (503) ho to ruk kar dobara saari keys."""
     body = {"contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.8}}
     last = "koi key nahi"
-    for model in gemini_models(keys):
-        for n, key in enumerate(keys, 1):
-            for attempt in (1, 2):
-                try:
-                    r = requests.post(f"{GEMINI}/{model}:generateContent", headers={"x-goog-api-key": key},
-                                      json=body, timeout=180)
-                    if r.status_code != 200:
-                        last = f"{model} key{n}: HTTP {r.status_code}"
-                        log("Gemini:", last)
-                        if r.status_code >= 500 and attempt == 1:
-                            time.sleep(8)
-                            continue
-                        break  # agli key
-                    return parse_json(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-                except Exception as e:
-                    last = f"{model} key{n}: {type(e).__name__}"
+    live = list(enumerate(keys, 1))
+    for wait in waits:
+        if not live:
+            break
+        time.sleep(wait)
+        for n, key in list(live):
+            try:
+                r = requests.post(f"{GEMINI}/{GEMINI_MODEL}:generateContent", headers={"x-goog-api-key": key},
+                                  json=body, timeout=180)
+                if r.status_code != 200:
+                    last = f"{GEMINI_MODEL} key{n}: HTTP {r.status_code}"
                     log("Gemini:", last)
-                    break
+                    if r.status_code < 500:  # limit khatam / galat key: is key ko chhodo
+                        live.remove((n, key))
+                    continue
+                return parse_json(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+            except Exception as e:
+                last = f"{GEMINI_MODEL} key{n}: {type(e).__name__}"
+                log("Gemini:", last)
     raise RuntimeError("Gemini failed: " + last)
 
 
@@ -121,14 +101,34 @@ def groq_models(key):
 
 
 def groq(prompt, key):
-    return _chat("Groq", f"{GROQ}/chat/completions", key, groq_models(key), prompt,
-                 {"response_format": {"type": "json_object"}})
+    # response_format nahi: lambe Hindi jawab par Groq "Failed to validate JSON" deta tha
+    last = None
+    for model in groq_models(key):
+        try:
+            extra = {"reasoning_effort": "low"} if "gpt-oss" in model else {}
+            return _chat("Groq", f"{GROQ}/chat/completions", key, [model], prompt, extra)
+        except Exception as e:
+            last = e
+    raise last
+
+
+def openrouter_models():
+    """OpenRouter ke free model badalte rehte hain, isliye live list se chuno."""
+    wanted = [m.strip() for m in (os.getenv("OPENROUTER_MODEL") or "").split(",") if m.strip()]
+    try:
+        r = requests.get("https://openrouter.ai/api/v1/models", timeout=30)
+        r.raise_for_status()
+        free = [m for m in r.json()["data"] if m["id"].endswith(":free") and (m.get("context_length") or 0) >= 16000]
+        rank = ("gemma", "llama", "gpt-oss", "qwen", "deepseek", "mistral", "nemotron")
+        free.sort(key=lambda m: next((i for i, k in enumerate(rank) if k in m["id"]), len(rank)))
+        wanted += [m["id"] for m in free]
+    except Exception as e:
+        log("OpenRouter model list failed:", type(e).__name__)
+    return list(dict.fromkeys(wanted + ["openrouter/free"]))[:6]
 
 
 def openrouter(prompt, key):
-    models = [m.strip() for m in (os.getenv("OPENROUTER_MODEL") or
-              "meta-llama/llama-3.3-70b-instruct:free,google/gemma-3-27b-it:free").split(",") if m.strip()]
-    return _chat("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", key, models, prompt, {})
+    return _chat("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", key, openrouter_models(), prompt, {})
 
 
 def ask_json(prompt):
