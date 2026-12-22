@@ -39,7 +39,12 @@ def get(url, **kw):
     return r
 
 
+CACHE = {}
+
+
 def search(query):
+    if query in CACHE:
+        return CACHE[query]
     for wait in (0, 10, 25):
         time.sleep(wait)
         r = get("https://commons.wikimedia.org/w/api.php", params={
@@ -52,7 +57,10 @@ def search(query):
     if not data.get("query"):
         print("Wikimedia khali:", query, str(data)[:300])
     time.sleep(1)
-    return sorted(data.get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
+    pages = sorted(data.get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
+    if pages:
+        CACHE[query] = pages
+    return pages
 
 
 def candidates(queries, used):
@@ -61,7 +69,7 @@ def candidates(queries, used):
         for p in search(q):
             i = (p.get("imageinfo") or [{}])[0]
             title = p["title"]
-            if title in used or i.get("mime") != "image/jpeg" or i.get("width", 0) < 1200:
+            if not re.search(r"kuldhara|jaisalmer|thar", title, re.I) or title in used or i.get("mime") != "image/jpeg" or i.get("width", 0) < 1200:
                 continue
             if not 1.2 <= i["width"] / i["height"] <= 2.4 or re.search(r"map|logo|diagram|plan\b|sign|board|hotel|resort|museum|station|airport", title, re.I):
                 continue
@@ -80,34 +88,6 @@ def candidates(queries, used):
             time.sleep(2)
             if len(out) >= 4:
                 return out
-    return out
-
-
-def web_candidates(query, used):
-    """Wikimedia se kuch na mile to web image search (bot bhi yahi backup use karta hai)."""
-    from ddgs import DDGS
-    out = []
-    try:
-        with DDGS() as ddgs:
-            results = list(ddgs.images(query, max_results=25))
-    except Exception as e:
-        print("Web search fail:", e)
-        return out
-    for item in results:
-        url = item.get("image")
-        if not url or url in used or re.search(r"alamy|shutterstock|getty|istock|dreamstime|123rf", url):
-            continue
-        try:
-            img = Image.open(io.BytesIO(get(url).content)).convert("RGB")
-        except Exception:
-            continue
-        if img.width < 1000 or not 1.2 <= img.width / img.height <= 2.4:
-            continue
-        gray = img.resize((640, int(640 * img.height / img.width))).convert("L")
-        sharp = float(np.asarray(gray.filter(ImageFilter.FIND_EDGES), dtype=float).var())
-        out.append({"title": url, "img": img, "sharp": sharp, "rank": len(out), "page": item.get("url", url)})
-        if len(out) >= 4:
-            break
     return out
 
 
@@ -143,7 +123,7 @@ def gemini_pick(narration, cands):
 
 
 def pick(narration, queries, used):
-    cands = candidates(queries, used) or web_candidates(queries[0], used) or candidates(["Jaisalmer"], used)
+    cands = candidates(queries, used) or candidates(["Kuldhara"], used) or candidates(["Jaisalmer ruins"], used)
     if not cands:
         raise RuntimeError("Photo nahi mili: " + str(queries))
     best = gemini_pick(narration, cands)
