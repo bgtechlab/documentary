@@ -1,9 +1,9 @@
-"""Kam views wali videos ke title/thumbnail samay-samay par badalta hai.
+"""Nayi video par views kam hon to title (long video me thumbnail bhi) ek baar badalta hai.
 
+Public hone ke 24 ghante baad 50 se kam views -> ek badlav. Badlav ke 48 ghante baad nateeja Telegram par.
 MODE=check   : sirf token ki permission jaanchta hai.
 MODE=preview : sujhav Telegram par bhejta hai, YouTube par kuch nahi badalta (default).
-MODE=live    : badlav karta hai. Har video: 7 din original -> 7 din naya A -> 7 din naya B -> jo behtar.
-Long video: title + thumbnail. Short (3 minute tak): sirf title.
+MODE=live    : badlav karta hai.
 """
 import json
 import os
@@ -26,14 +26,13 @@ THUMBS = Path("optimizer_thumbs")
 SKIP = Path("optimizer_skip.txt")
 OUT = Path("output")
 
-PERIOD_DAYS = 7      # har title/thumbnail kitne din live rahe
-MIN_AGE_DAYS = 7     # isse nayi video ko nahi chhedte
-SHORT_SECONDS = 180  # itni ya kam lambai = Short
-MAX_PER_RUN = 3      # ek run me zyada se zyada itne badlav (aur itni nayi videos)
-MAX_ACTIVE = 15      # ek saath itni videos par prayog
-ROUNDS = 2           # original ke baad kitne naye variant
-WIN_RATIO = 1.2      # naya tabhi jeete jab original se 20% behtar ho...
-WIN_MIN_VIEWS = 10   # ...aur us hafte kam se kam itne views aaye hon
+CHANGE_AFTER_HOURS = 24  # public hone ke itne ghante baad views dekhte hain
+CHANGE_UNTIL_HOURS = 48  # isse purani video ko nahi chhedte
+LOW_VIEWS = 50           # itne se kam views = badlav
+CHECK_AFTER_HOURS = 48   # badlav ke itne ghante baad nateeja
+GOOD_VIEWS = 200         # itne views = badlav safal
+SHORT_SECONDS = 180      # itni ya kam lambai = Short
+MAX_PER_RUN = 3          # ek run me zyada se zyada itne badlav
 
 EDIT_SCOPES = {"https://www.googleapis.com/auth/youtube", "https://www.googleapis.com/auth/youtube.force-ssl"}
 
@@ -101,8 +100,8 @@ def is_short(v):
     return 0 < seconds(v["contentDetails"].get("duration")) <= SHORT_SECONDS
 
 
-def age_days(v, now):
-    return (now - parse_time(v["snippet"]["publishedAt"])).total_seconds() / 86400
+def age_hours(v, now):
+    return (now - parse_time(v["snippet"]["publishedAt"])).total_seconds() / 3600
 
 
 def skip_ids():
@@ -114,11 +113,12 @@ def skip_ids():
 
 
 def candidates(videos, state, now):
-    """Nayi videos, sabse kam views-prati-din wali pehle."""
+    """24-48 ghante purani, 50 se kam views wali videos."""
     skip = skip_ids()
     pool = [v for vid, v in videos.items()
-            if vid not in state and vid not in skip and age_days(v, now) >= MIN_AGE_DAYS]
-    return sorted(pool, key=lambda v: views(v) / age_days(v, now))
+            if vid not in state and vid not in skip and views(v) < LOW_VIEWS
+            and CHANGE_AFTER_HOURS <= age_hours(v, now) < CHANGE_UNTIL_HOURS]
+    return sorted(pool, key=views)
 
 
 # ------------------------------------------------------------------ naya title / thumbnail
@@ -208,97 +208,63 @@ def save(state):
     STATE.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def enroll(v, now):
-    """Pehla hafta: kuch nahi badalta, sirf original ki raftaar naapte hain."""
-    return {"short": is_short(v), "done": False,
-            "variants": [{"title": v["snippet"]["title"], "thumb": None, "start": now.isoformat(),
-                          "start_views": views(v)}]}
+def change(yt, v, state, now):
+    """Title (long video me thumbnail bhi) ek baar badlo."""
+    vid = v["id"]
+    old_title = v["snippet"]["title"]
+    data = suggest(v, [old_title])
+    thumb = None
+    if not is_short(v):
+        if backup_thumbnail(v):
+            thumb = new_thumbnail(vid, data, 0)
+        else:
+            log(vid, "purana thumbnail save nahi hua, thumbnail nahi badlenge")
+    set_title(yt, vid, data["title"])
+    state[vid] = {"done": False, "old_title": old_title, "new_title": data["title"],
+                  "changed_at": now.isoformat(), "views_at_change": views(v), "thumb": False}
+    save(state)
+    if thumb and set_thumbnail(yt, vid, thumb):
+        state[vid]["thumb"] = True
+    return (f"🔁 https://youtu.be/{vid} ({views(v)} views)\nPehle: {old_title}\nAb: {data['title']}"
+            + ("\n+ naya thumbnail" if state[vid]["thumb"] else ""))
 
 
-def close_period(entry, v, now):
-    cur = entry["variants"][-1]
-    days = (now - parse_time(cur["start"])).total_seconds() / 86400
-    cur["gain"] = views(v) - cur["start_views"]
-    cur["per_day"] = round(cur["gain"] / max(days, 0.01), 2)
-
-
-def winner(entry):
-    base, *others = entry["variants"]
-    good = [o for o in others if o["gain"] >= WIN_MIN_VIEWS and o["per_day"] >= base["per_day"] * WIN_RATIO]
-    return max(good, key=lambda o: o["per_day"]) if good else base
-
-
-def advance(yt, vid, v, entry, state, now):
-    """Period poora hua: agla variant lagao, ya jeetne wala. Badlav ka sandesh lautata hai."""
-    close_period(entry, v, now)
-    last = entry["variants"][-1]
-    link = f"https://youtu.be/{vid}"
-
-    if len(entry["variants"]) <= ROUNDS:
-        data = suggest(v, [x["title"] for x in entry["variants"]])
-        thumb = None
-        if not entry["short"]:
-            if not (THUMBS / f"{vid}.jpg").exists() and not backup_thumbnail(v):
-                log(vid, "purana thumbnail save nahi hua, thumbnail nahi badlenge")
-            else:
-                thumb = new_thumbnail(vid, data, len(entry["variants"]))
-        set_title(yt, vid, data["title"])
-        new = {"title": data["title"], "thumb": None, "start": now.isoformat(), "start_views": views(v)}
-        entry["variants"].append(new)
-        save(state)
-        if thumb and set_thumbnail(yt, vid, thumb):
-            THUMBS.mkdir(exist_ok=True)
-            kept = THUMBS / f"{vid}_{len(entry['variants']) - 1}.jpg"
-            kept.write_bytes(thumb.read_bytes())
-            new["thumb"] = str(kept)
-        return f"🔁 {link}\nPehle: {last['title']}\nAb: {new['title']}" + ("\n+ naya thumbnail" if new["thumb"] else "")
-
-    best = winner(entry)
-    if best["title"] != last["title"]:
-        set_title(yt, vid, best["title"])
-    if any(x["thumb"] for x in entry["variants"]):
-        path = Path(best["thumb"]) if best["thumb"] else THUMBS / f"{vid}.jpg"
-        if not set_thumbnail(yt, vid, path):
-            raise RuntimeError("jeetne wala thumbnail nahi laga, agle run me dobara")
-    entry["done"] = True
-    entry["final"] = best["title"]
-    rates = ", ".join(f"{x['per_day']}/din" for x in entry["variants"])
-    return f"✅ {link}\nFinal: {best['title']}\nViews raftaar: {rates}"
+def result(v, entry):
+    total = views(v)
+    mark = "✅ Safal" if total >= GOOD_VIEWS else "📉 Lakshya poora nahi hua"
+    return (f"{mark}: https://youtu.be/{v['id']}\n{v['snippet']['title']}\n"
+            f"Badlav ke time {entry['views_at_change']} views, ab {total}")
 
 
 # ------------------------------------------------------------------ run
 def run_live(yt, videos, state, now):
-    messages, changes = [], 0
+    messages = []
     for vid, entry in state.items():
-        if entry["done"] or vid not in videos or vid in skip_ids():
+        if entry["done"] or vid not in videos:
             continue
-        v = videos[vid]
-        cur = entry["variants"][-1]
-        if v["snippet"]["title"] != cur["title"]:
+        if (now - parse_time(entry["changed_at"])).total_seconds() >= CHECK_AFTER_HOURS * 3600:
             entry["done"] = True
-            messages.append(f"✋ https://youtu.be/{vid}\nTitle haath se badla gaya, ab ise nahi chhedenge.")
-            continue
-        if (now - parse_time(cur["start"])).total_seconds() < PERIOD_DAYS * 86400 - 3600 or changes >= MAX_PER_RUN:
-            continue
-        try:
-            messages.append(advance(yt, vid, v, entry, state, now))
-            changes += 1
-        except Exception as e:
-            log(vid, "fail:", e)
-            messages.append(f"⚠️ https://youtu.be/{vid}\nBadlav fail: {str(e)[:200]}")
+            entry["final_views"] = views(videos[vid])
+            messages.append(result(videos[vid], entry))
 
-    active = sum(1 for e in state.values() if not e["done"])
-    for v in candidates(videos, state, now)[:max(0, min(MAX_PER_RUN, MAX_ACTIVE - active))]:
-        state[v["id"]] = enroll(v, now)
-        messages.append(f"👀 https://youtu.be/{v['id']}\n{v['snippet']['title']}\n"
-                        f"{PERIOD_DAYS} din original ki views naapi jayengi.")
+    for v in candidates(videos, state, now)[:MAX_PER_RUN]:
+        try:
+            messages.append(change(yt, v, state, now))
+        except Exception as e:
+            log(v["id"], "fail:", e)
+            messages.append(f"⚠️ https://youtu.be/{v['id']}\nBadlav fail: {str(e)[:200]}")
     save(state)
     return messages
 
 
 def run_preview(videos, state, now):
+    """Niyam me aane wali videos; koi na ho to namune ke liye sabse nayi video."""
+    picked = candidates(videos, state, now)[:MAX_PER_RUN]
     messages = []
-    for v in candidates(videos, state, now)[:MAX_PER_RUN]:
+    if not picked and videos:
+        picked = [max(videos.values(), key=lambda v: parse_time(v["snippet"]["publishedAt"]))]
+        messages.append("Abhi koi video niyam me nahi aati. Namune ke liye sabse nayi video:")
+    for v in picked:
         data = suggest(v, [v["snippet"]["title"]])
         messages.append(f"💡 https://youtu.be/{v['id']} ({'Short' if is_short(v) else 'Long'}, {views(v)} views)\n"
                         f"Abhi: {v['snippet']['title']}\nSujhav: {data['title']}")
@@ -343,7 +309,7 @@ def main():
     videos = channel_videos(yt)
     log("Public videos:", len(videos))
     messages = run_live(yt, videos, state, now) if MODE == "live" else run_preview(videos, state, now)
-    for m in messages or ["Aaj koi badlav nahi."]:
+    for m in messages:
         log(m)
         notify.send(m)
 
