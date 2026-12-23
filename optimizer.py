@@ -354,5 +354,6 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except BaseException as e:
-        notify.send(f"❌ Video optimizer fail\n{re.sub(r'(key=)[^&\\s]+', r'\\1***', str(e))[:500]}")
+        reason = re.sub(r"(key=)[^&\s]+", r"\1***", str(e))[:500]
+        notify.send(f"❌ Video optimizer fail\n{reason}")
         raise
