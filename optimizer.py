@@ -18,6 +18,7 @@ from PIL import Image
 
 import ai
 import notify
+import titles
 import yt_auth
 
 MODE = (os.getenv("MODE") or "preview").strip().lower()
@@ -122,10 +123,6 @@ def candidates(videos, state, now):
 
 
 # ------------------------------------------------------------------ naya title / thumbnail
-def clean_title(text):
-    return " ".join(str(text or "").replace("<", "").replace(">", "").split())[:100]
-
-
 def suggest(v, tried):
     s = v["snippet"]
     kind = "YouTube Short" if is_short(v) else "long YouTube video"
@@ -145,7 +142,7 @@ Return ONLY JSON:
  "thumb": {{"line1": "Hindi hook, 2-3 words", "line2": "Hindi main phrase, 2-3 words", "line3": "1-2 words",
             "kicker": "2-4 words", "keywords": ["3 single words"]}}}}"""
     data = ai.ask_json(prompt)
-    data["title"] = clean_title(data.get("title"))
+    data["title"] = titles.tidy(data.get("title"))
     if not data["title"] or data["title"] in tried:
         raise RuntimeError("AI ne naya title nahi diya")
     return data

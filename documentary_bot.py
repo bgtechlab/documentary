@@ -24,6 +24,7 @@ import stock
 import yt_auth
 import editing
 import notify
+import titles
 import ai
 
 TOPIC = (os.getenv("TOPIC") or "auto").strip()
@@ -369,7 +370,7 @@ def upload_youtube(video, thumb, meta):
     yt = build("youtube", "v3", credentials=creds)
     body = {
         "snippet": {
-            "title": meta["title"][:100],
+            "title": titles.tidy(meta["title"]),
             "description": meta["description"][:4900],
             "tags": meta.get("tags", [])[:15],
             "categoryId": "27",  # Education
