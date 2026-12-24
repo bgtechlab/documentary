@@ -8,7 +8,10 @@ import requests
 
 GEMINI = "https://generativelanguage.googleapis.com/v1beta/models"
 GROQ = "https://api.groq.com/openai/v1"
-GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.6-flash"
+# Lambi script ke liye kram; GEMINI_MODELS (comma se) se badal sakte hain
+GEMINI_MODELS = [m.strip() for m in (os.getenv("GEMINI_MODELS") or
+                 "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite").split(",") if m.strip()]
+GEMINI_MODEL = GEMINI_MODELS[0]
 
 
 def log(*a):
@@ -38,29 +41,30 @@ def parse_json(text):
 
 
 def gemini(prompt, keys, waits=(0, 30, 90)):
-    """Sirf GEMINI_MODEL (3.6-flash). Server busy (503) ho to ruk kar dobara saari keys."""
+    """GEMINI_MODELS kram se. Server busy (503) ho to ruk kar dobara; limit khatam ho to agla model."""
     body = {"contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.8}}
     last = "koi key nahi"
-    live = list(enumerate(keys, 1))
-    for wait in waits:
-        if not live:
-            break
-        time.sleep(wait)
-        for n, key in list(live):
-            try:
-                r = requests.post(f"{GEMINI}/{GEMINI_MODEL}:generateContent", headers={"x-goog-api-key": key},
-                                  json=body, timeout=180)
-                if r.status_code != 200:
-                    last = f"{GEMINI_MODEL} key{n}: HTTP {r.status_code}"
+    for model in GEMINI_MODELS:
+        live = list(enumerate(keys, 1))
+        for wait in waits:
+            if not live:
+                break
+            time.sleep(wait)
+            for n, key in list(live):
+                try:
+                    r = requests.post(f"{GEMINI}/{model}:generateContent", headers={"x-goog-api-key": key},
+                                      json=body, timeout=180)
+                    if r.status_code != 200:
+                        last = f"{model} key{n}: HTTP {r.status_code}"
+                        log("Gemini:", last)
+                        if r.status_code < 500:  # limit khatam / galat key: is key ko chhodo
+                            live.remove((n, key))
+                        continue
+                    return parse_json(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                except Exception as e:
+                    last = f"{model} key{n}: {type(e).__name__}"
                     log("Gemini:", last)
-                    if r.status_code < 500:  # limit khatam / galat key: is key ko chhodo
-                        live.remove((n, key))
-                    continue
-                return parse_json(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-            except Exception as e:
-                last = f"{GEMINI_MODEL} key{n}: {type(e).__name__}"
-                log("Gemini:", last)
     raise RuntimeError("Gemini failed: " + last)
 
 

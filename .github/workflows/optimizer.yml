@@ -41,6 +41,7 @@ jobs:
       - name: Run optimizer
         env:
           MODE: ${{ github.event_name == 'push' && 'check' || inputs.mode || vars.OPTIMIZER_MODE || 'preview' }}
+          GEMINI_MODELS: gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
           GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
