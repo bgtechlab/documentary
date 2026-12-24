@@ -2,15 +2,13 @@ name: Video Optimizer
 
 on:
   schedule:
-    - cron: "17 * * * *"   # har ghante (sirf live mode me)
-  push:
-    branches: [video-optimizer]   # sirf token jaanch
+    - cron: "*/15 * * * *"   # har 15 minute
   workflow_dispatch:
     inputs:
       mode:
         description: "check = token jaanch, preview = sirf sujhav, live = badlav"
         required: true
-        default: "preview"
+        default: "live"
         type: choice
         options: [check, preview, live]
 
@@ -23,7 +21,6 @@ concurrency:
 
 jobs:
   optimize:
-    if: github.event_name != 'schedule' || vars.OPTIMIZER_MODE == 'live'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -35,12 +32,10 @@ jobs:
           python-version: "3.11"
       - name: Install
         run: |
-          sudo apt-get update
-          sudo apt-get install -y fonts-noto-core libraqm0
-          pip install -r requirements.txt
+          pip install requests google-auth google-api-python-client
       - name: Run optimizer
         env:
-          MODE: ${{ github.event_name == 'push' && 'check' || inputs.mode || vars.OPTIMIZER_MODE || 'preview' }}
+          MODE: ${{ inputs.mode || vars.OPTIMIZER_MODE || 'live' }}
           GEMINI_MODELS: gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
@@ -62,7 +57,7 @@ jobs:
         run: |
           git config user.name "video-optimizer"
           git config user.email "video-optimizer@users.noreply.github.com"
-          for f in optimizer_state.json optimizer_thumbs; do
+          for f in optimizer_state.json; do
             if [ -e "$f" ]; then git add -A "$f"; fi
           done
           git diff --cached --quiet && exit 0
