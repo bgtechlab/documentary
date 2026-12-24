@@ -158,7 +158,10 @@ def new_thumbnail(vid, data, number):
     OUT.mkdir(exist_ok=True)
     bg = OUT / f"bg_{vid}.jpg"
     query = str(data.get("image_query") or data["title"])
-    if not (bot._wikimedia_image(query, str(bg)) or bot._pexels_image(query, str(bg))):
+    words = query.split()
+    # lambi search khali aaye to chhoti karke dobara
+    queries = dict.fromkeys([query, " ".join(words[:3]), " ".join(words[:2])])
+    if not any(bot._wikimedia_image(q, str(bg)) or bot._pexels_image(q, str(bg)) for q in queries):
         log("Thumbnail ke liye photo nahi mili:", query)
         return None
     path = OUT / f"thumb_{vid}_{number}.jpg"
