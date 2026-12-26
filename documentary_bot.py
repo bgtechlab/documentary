@@ -111,6 +111,7 @@ Lesson (final scene):
 Rules:
 - All narration, including the Hinglish words, must be written in Devanagari script ONLY (the voice engine cannot read Roman letters properly). No emojis, no markdown, no stage directions.
 - Exactly {n_scenes} scenes, each narration about {per_scene} words.
+- Split the video into 4 to 6 chapters; fill "chapter" only on the scene where each chapter begins (the first scene always has one).
 - For every scene provide ONE precise English image_query (3-8 words) describing the exact visual that this scene's narration talks about (the actual place, object, person or event named in it, using its real proper name). Prefer historically accurate objects, locations, events, archival photographs or paintings.
 - Also give image_query_alt: a simpler 2-3 word English fallback for the same scene (just the main subject, for example "Roopkund lake"). Never use vague words like "documentary", "mystery" or "history" alone.
 
@@ -126,8 +127,9 @@ Return ONLY JSON:
     "keywords": ["3 single Hindi words"]
   }},
   "description": "Hindi description 3-4 lines",
+  "mood": "exactly one of: mystery, history, science, inspiring (pick what suits the topic)",
   "tags": ["tag1", "tag2", "... 10 tags, mix Hindi and English"],
-  "scenes": [ {{"narration": "...", "image_query": "specific visual search phrase in English", "image_query_alt": "simple 2-3 word subject"}} ]
+  "scenes": [ {{"narration": "...", "image_query": "specific visual search phrase in English", "image_query_alt": "simple 2-3 word subject", "chapter": "short Hindi chapter name (2-4 words) only on the first scene of a new chapter, else empty string"}} ]
 }}"""
     data = ai.ask_json(p)
     scenes = [s for s in data.get("scenes", []) if s.get("narration")]
@@ -327,7 +329,8 @@ def srt_time(t):
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
-def final_render(scene_files, ass_path, total, out_path):
+def final_render(scene_files, ass_path, durs, out_path, mood="mystery"):
+    total = sum(durs)
     lst = f"{WORK}/all.txt"
     with open(lst, "w") as f:
         for s in scene_files:
@@ -335,19 +338,29 @@ def final_render(scene_files, ass_path, total, out_path):
     joined = f"{WORK}/joined.mp4"
     run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", joined])
 
-    # assets/music me mp3 ho to wahi, warna khud banaya hua BGM
-    tracks = sorted(glob.glob("assets/music/*.mp3"))
+    # assets/music/<mood>/ ya assets/music/ me mp3 ho to wahi, warna khud banaya hua BGM
+    tracks = sorted(glob.glob(f"assets/music/{mood}/*.mp3") if mood in editing.MOODS else []) \
+        or sorted(glob.glob("assets/music/*.mp3"))
     if tracks:
         bgm = os.path.abspath(random.choice(tracks))
     else:
         bgm = os.path.abspath(f"{WORK}/bgm.wav")
-        editing.make_bgm(bgm)
-    graph = (f"[0:v]ass={os.path.basename(ass_path)}:shaping=complex[v];"
+        editing.make_bgm(bgm, mood)
+        log("BGM mood:", mood)
+    sfx = os.path.abspath(f"{WORK}/sfx.wav")
+    editing.make_sfx(sfx, [sum(durs[:i]) for i in range(1, len(durs))], total)
+    fonts = os.path.relpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "fonts"),
+                            os.path.abspath(WORK))
+    graph = (f"[0:v]{editing.GRAIN}[g];color=c=0xFFD700:s={W}x6:r={FPS}[bar];"
+             f"[g][bar]overlay=x='-W+W*t/{total:.3f}':y=H-h:shortest=1,"
+             f"ass={os.path.basename(ass_path)}:shaping=complex:fontsdir={fonts}[v];"
              "[0:a]asplit=2[voice][key];"
              f"[1:a]volume=0.22,afade=t=in:d=2,afade=t=out:st={max(0, total - 3):.3f}:d=3[m];"
              "[m][key]sidechaincompress=threshold=0.03:ratio=4:attack=40:release=500[duck];"
-             "[voice][duck]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]")
+             "[2:a]volume=0.5[fx];"
+             "[voice][duck][fx]amix=inputs=3:duration=first:normalize=0,alimiter=limit=0.95[a]")
     run(["ffmpeg", "-y", "-loglevel", "error", "-i", os.path.abspath(joined), "-stream_loop", "-1", "-i", bgm,
+         "-i", sfx,
          "-filter_complex", graph, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast",
          "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}",
          "-movflags", "+faststart", os.path.abspath(out_path)], cwd=WORK)  # cwd=WORK taaki subtitle path simple rahe
@@ -435,10 +448,10 @@ def main():
 
     log("Total length: %.1f min" % (sum(durs) / 60))
     ass = f"{WORK}/subs.ass"
-    editing.write_ass(scenes, durs, ass)
+    editing.write_ass(scenes, durs, ass, titles.tidy(data["title"]))
 
     video = f"{OUT}/documentary.mp4"
-    final_render(scene_files, ass, sum(durs), video)
+    final_render(scene_files, ass, durs, video, data.get("mood", "mystery"))
 
     bg = next(iter(sorted(glob.glob(f"{WORK}/img_*.jpg"))), None)
     thumb = f"{OUT}/thumbnail.jpg"
@@ -446,6 +459,9 @@ def main():
         style = make_thumbnail(data, bg, thumb, int(os.getenv("GITHUB_RUN_NUMBER") or random.randrange(4)))
         log("Thumbnail style:", style)
 
+    chapters = editing.chapter_text(editing.chapter_list(scenes, durs))
+    if chapters:
+        data["description"] += "\n\n" + chapters
     data["description"] = (data["description"] +
                            "\n\nVisual sources: Wikimedia Commons and stock photo sources. Licenses/attribution vary by source; verify reuse rights. Voice: AI generated.\n"
                            "इस वीडियो में AI वॉइस और स्टॉक फुटेज का उपयोग हुआ है।")
