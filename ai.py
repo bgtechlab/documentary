@@ -10,7 +10,7 @@ GEMINI = "https://generativelanguage.googleapis.com/v1beta/models"
 GROQ = "https://api.groq.com/openai/v1"
 # Lambi script ke liye kram; GEMINI_MODELS (comma se) se badal sakte hain
 GEMINI_MODELS = [m.strip() for m in (os.getenv("GEMINI_MODELS") or
-                 "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite").split(",") if m.strip()]
+                 "gemini-3.6-flash").split(",") if m.strip()]
 GEMINI_MODEL = GEMINI_MODELS[0]
 
 
